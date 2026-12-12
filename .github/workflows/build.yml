@@ -26,6 +26,10 @@ env:
   # clang-r510928 was removed from prebuilts main; it lives on android15-release.
   CLANG_PREBUILTS_SHA: 64c3ac5d47af33074c31ebf82427f73f299876ad
 
+concurrency:
+  group: build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -123,15 +127,17 @@ jobs:
             arch/arm64/configs/vendor/oplus/sun_perf.config \
             "$GITHUB_WORKSPACE/config/ksu-susfs.config"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_KTM_DTB=y olddefconfig
-          for opt in CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH CONFIG_CFI_CLANG; do
+          for opt in CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH CONFIG_CFI_CLANG CONFIG_SHADOW_CALL_STACK CONFIG_MODULE_SIG CONFIG_DEBUG_INFO_BTF CONFIG_MODVERSIONS; do
             grep -q "^$opt=y" out/.config || { echo "MISSING $opt"; grep "$opt" out/.config || true; exit 1; }
           done
-          grep -E "^CONFIG_(KSU|LOCALVERSION|CFI_CLANG|MODULE_SIG)=" out/.config || true
+          grep -E "^CONFIG_(KSU|LOCALVERSION|CFI_CLANG|LTO_CLANG_THIN|MODULE_SIG)=" out/.config || true
+          grep -q '^CONFIG_LOCALVERSION="-4k-g01ee97578159"' out/.config || { echo "LOCALVERSION mismatch, vermagic would differ from stock"; exit 1; }
 
       - name: Build kernel Image
         run: |
           export PATH="$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin:$PATH"
           cd kernel
+          export KBUILD_BUILD_USER=drakl KBUILD_BUILD_HOST=ktm-builder
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_KTM_DTB=y CROSS_COMPILE=aarch64-linux-gnu- \
             -j"$(nproc)" Image 2>&1 | tee ../build.log
           ls -lh out/arch/arm64/boot/Image
@@ -142,15 +148,19 @@ jobs:
 
       - name: Verify Image contents
         run: |
-          strings kernel/out/arch/arm64/boot/Image | grep -m1 "Linux version"
-          strings kernel/out/arch/arm64/boot/Image | grep -cm1 "susfs" 
+          strings kernel/out/arch/arm64/boot/Image | grep -m1 "Linux version 6.6.144-4k-g01ee97578159"
+          test "$(strings kernel/out/arch/arm64/boot/Image | grep -c susfs)" -gt 0
           strings kernel/out/arch/arm64/boot/Image | grep -m3 -i "kernelsu" || true
+          ls -lh kernel/out/arch/arm64/boot/Image
 
       - name: ABI gate report (vs in-tree GKI symbol list)
         run: |
-          python3 scripts/abi_check.py \
-            kernel/android/abi_gki_aarch64.stg \
-            kernel/out/Module.symvers | tee abi-report.txt
+          test -f kernel/out/Module.symvers || { echo 'Module.symvers missing after Image build'; ls kernel/out/ | head; exit 1; }
+          python3 scripts/abi_check.py kernel/out/Module.symvers \
+            kernel/android/abi_gki_aarch64 \
+            kernel/android/abi_gki_aarch64_oplus \
+            kernel/android/abi_gki_aarch64_qcom \
+            kernel/android/abi_gki_aarch64.stg | tee abi-report.txt
 
       - name: Package AnyKernel3 zip
         run: |
@@ -176,6 +186,7 @@ jobs:
           zip -r9 ../ktm-los-ksu-susfs-ak3.zip . -x "*.git*"
           cd ..
           sha256sum ktm-los-ksu-susfs-ak3.zip | tee ktm-los-ksu-susfs-ak3.zip.sha256
+          unzip -l ktm-los-ksu-susfs-ak3.zip | head -30
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

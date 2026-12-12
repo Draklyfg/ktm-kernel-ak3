@@ -115,6 +115,7 @@ jobs:
       - name: Configure kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin:$PATH"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
           cd kernel
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
           scripts/kconfig/merge_config.sh -O out out/.config \
@@ -122,7 +123,7 @@ jobs:
             arch/arm64/configs/vendor/oplus/sun_perf.config \
             "$GITHUB_WORKSPACE/config/ksu-susfs.config"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_KTM_DTB=y olddefconfig
-          for opt in CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH; do
+          for opt in CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH CONFIG_CFI_CLANG; do
             grep -q "^$opt=y" out/.config || { echo "MISSING $opt"; grep "$opt" out/.config || true; exit 1; }
           done
           grep -E "^CONFIG_(KSU|LOCALVERSION|CFI_CLANG|MODULE_SIG)=" out/.config || true

@@ -123,7 +123,7 @@ jobs:
       - name: Configure kernel
         run: |
           export PATH="$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin:$PATH"
-          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION=
           cd kernel
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
           scripts/kconfig/merge_config.sh -O out out/.config \
@@ -141,9 +141,9 @@ jobs:
         run: |
           export PATH="$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin:$PATH"
           cd kernel
-          export KBUILD_BUILD_USER=drakl KBUILD_BUILD_HOST=ktm-builder
+          export KBUILD_BUILD_USER=drakl KBUILD_BUILD_HOST=ktm-builder LOCALVERSION=
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CONFIG_OPLUS_DEVICE_DTBS=y CONFIG_KTM_DTB=y CROSS_COMPILE=aarch64-linux-gnu- \
-            -j"$(nproc)" Image 2>&1 | tee ../build.log
+            -j"$(nproc)" Image modules 2>&1 | tee ../build.log
           ls -lh out/arch/arm64/boot/Image
           grep -m2 "KernelSU-Next version" ../build.log || true
           if grep -q "version fallback" ../build.log; then
@@ -152,7 +152,7 @@ jobs:
 
       - name: Verify Image contents
         run: |
-          strings kernel/out/arch/arm64/boot/Image | grep -m1 "Linux version 6.6.144-4k-g01ee97578159"
+          strings kernel/out/arch/arm64/boot/Image | grep -m1 "Linux version 6.6.144-4k-g01ee97578159 "
           test "$(strings kernel/out/arch/arm64/boot/Image | grep -c susfs)" -gt 0
           strings kernel/out/arch/arm64/boot/Image | grep -m3 -i "kernelsu" || true
           ls -lh kernel/out/arch/arm64/boot/Image

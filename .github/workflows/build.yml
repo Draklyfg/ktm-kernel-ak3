@@ -66,10 +66,14 @@ jobs:
 
       - name: Fetch KernelSU-Next (pershoot dev-susfs, pinned, full history for version)
         run: |
-          git clone "$KSU_REPO" KernelSU-Next
-          cd KernelSU-Next
-          git checkout "$KSU_SHA"
-          test "$(git rev-parse HEAD)" = "$KSU_SHA"
+          # pershoot rebases dev-susfs; the pinned commit may no longer be
+          # reachable from the branch tip, so fetch it directly by SHA
+          # (full ancestry, KSU version = 30000 + rev-list --count).
+          git init KernelSU-Next
+          git -C KernelSU-Next remote add origin "$KSU_REPO"
+          git -C KernelSU-Next fetch -q origin "$KSU_SHA"
+          git -C KernelSU-Next checkout -q FETCH_HEAD
+          test "$(git -C KernelSU-Next rev-parse HEAD)" = "$KSU_SHA"
 
       - name: Fetch SUSFS (pinned)
         run: |

@@ -16,11 +16,16 @@ import sys
 
 
 def load_symvers(path):
+    """Accept Module.symvers or System.map (Image-only builds produce
+    no Module.symvers; in-tree `make modules` breaks on vendor headers
+    that expect the LOS external-module layout)."""
     syms = {}
     for line in open(path, errors="replace"):
         parts = line.split()
-        if len(parts) >= 2:
-            syms[parts[1]] = parts[0]
+        if len(parts) >= 3 and len(parts[1]) == 1 and parts[1].isalpha():
+            syms[parts[2]] = parts[0]  # System.map: addr type name
+        elif len(parts) >= 2:
+            syms[parts[1]] = parts[0]  # Module.symvers: crc name ...
     return syms
 
 
@@ -39,9 +44,9 @@ def load_list(path):
 
 def main():
     symvers = load_symvers(sys.argv[1])
-    print(f"Module.symvers symbols: {len(symvers)}")
+    print(f"kernel symbols: {len(symvers)}")
     if not symvers:
-        print("ABI GATE: FAIL (empty Module.symvers)")
+        print("ABI GATE: FAIL (no kernel symbols)")
         return 1
     total_missing = 0
     for path in sys.argv[2:]:

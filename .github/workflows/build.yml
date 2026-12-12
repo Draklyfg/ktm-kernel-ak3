@@ -1,0 +1,168 @@
+name: Build ktm kernel AK3
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # Pinned sources. Bump deliberately, never float.
+  KERNEL_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8750
+  KERNEL_SHA: 01ee97578159bc9cb2a60f559d20510ce33add6a
+  KSU_REPO: https://github.com/pershoot/KernelSU-Next
+  KSU_SHA: 1751afeabd88ff811e0ab0f32e475e1dff342a82
+  SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu
+  SUSFS_SHA: d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e
+  AK3_REPO: https://github.com/osm0sis/AnyKernel3
+  AK3_SHA: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+  CLANG_DIR: clang-r510928
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio lz4 zstd pahole dwarves zip
+          pahole --version
+
+      - name: Fetch kernel source (pinned)
+        run: |
+          git init kernel
+          cd kernel
+          git remote add origin "$KERNEL_REPO"
+          git fetch --depth 1 origin "$KERNEL_SHA"
+          git checkout FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$KERNEL_SHA"
+          grep -m1 "CLANG_VERSION" build.config.constants || true
+
+      - name: Fetch KernelSU-Next (pershoot dev-susfs, pinned, full history for version)
+        run: |
+          git clone "$KSU_REPO" KernelSU-Next
+          cd KernelSU-Next
+          git checkout "$KSU_SHA"
+          test "$(git rev-parse HEAD)" = "$KSU_SHA"
+
+      - name: Fetch SUSFS (pinned)
+        run: |
+          git init susfs
+          cd susfs
+          git remote add origin "$SUSFS_REPO"
+          git fetch --depth 1 origin "$SUSFS_SHA"
+          git checkout FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SUSFS_SHA"
+          grep -m1 SUSFS_VERSION kernel_patches/include/linux/susfs.h
+
+      - name: Integrate KernelSU-Next
+        run: |
+          cd kernel
+          ln -s ../../KernelSU-Next/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || \
+            sed -i '/^obj-y.*+=.*gpu\//a obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -n kernelsu drivers/Makefile drivers/Kconfig
+
+      - name: Apply SUSFS kernel patch
+        run: |
+          cd kernel
+          cp ../susfs/kernel_patches/fs/susfs.c fs/
+          cp ../susfs/kernel_patches/include/linux/susfs.h include/linux/
+          cp ../susfs/kernel_patches/include/linux/susfs_def.h include/linux/
+          patch -p1 --fuzz=0 < ../susfs/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch
+          rm -f android/abi_gki_protected_exports_aarch64 android/abi_gki_protected_exports_x86_64
+          echo "SUSFS patch applied cleanly"
+
+      - name: Fetch clang toolchain (r510928, matches LOS build)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilts
+          cd clang-prebuilts
+          git sparse-checkout set "$CLANG_DIR"
+          "$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin/clang" --version
+
+      - name: Configure kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin:$PATH"
+          cd kernel
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          scripts/kconfig/merge_config.sh -O out out/.config \
+            arch/arm64/configs/vendor/sun_perf.config \
+            arch/arm64/configs/vendor/oplus/sun_perf.config \
+            "$GITHUB_WORKSPACE/config/ksu-susfs.config"
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          for opt in CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH CONFIG_KTM_DTB; do
+            grep -q "^$opt=y" out/.config || { echo "MISSING $opt"; grep "$opt" out/.config || true; exit 1; }
+          done
+          grep -E "^CONFIG_(KSU|LOCALVERSION|CFI_CLANG|MODULE_SIG)=" out/.config || true
+
+      - name: Build kernel Image
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin:$PATH"
+          cd kernel
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            -j"$(nproc)" Image 2>&1 | tee ../build.log
+          ls -lh out/arch/arm64/boot/Image
+          grep -m2 "KernelSU-Next version" ../build.log || true
+          if grep -q "version fallback" ../build.log; then
+            echo "ERROR: KSU version fell back to 1, manager pairing would break"; exit 1
+          fi
+
+      - name: Verify Image contents
+        run: |
+          strings kernel/out/arch/arm64/boot/Image | grep -m1 "Linux version"
+          strings kernel/out/arch/arm64/boot/Image | grep -cm1 "susfs" 
+          strings kernel/out/arch/arm64/boot/Image | grep -m3 -i "kernelsu" || true
+
+      - name: ABI gate report (vs in-tree GKI symbol list)
+        run: |
+          python3 scripts/abi_check.py \
+            kernel/android/abi_gki_aarch64.stg \
+            kernel/out/Module.symvers | tee abi-report.txt
+
+      - name: Package AnyKernel3 zip
+        run: |
+          git init ak3-src
+          cd ak3-src
+          git remote add origin "$AK3_REPO"
+          git fetch --depth 1 origin "$AK3_SHA"
+          git checkout FETCH_HEAD
+          cd ..
+          rm -rf ak3-src/.git
+          cp ak3/anykernel.sh ak3-src/anykernel.sh
+          cp kernel/out/arch/arm64/boot/Image ak3-src/Image
+          cat > ak3-src/BUILD-INFO.txt <<EOF
+          device: ktm (OnePlus Ace 6 / PLQ110)
+          kernel: $KERNEL_REPO @ $KERNEL_SHA
+          kernelsu-next: $KSU_REPO @ $KSU_SHA (dev-susfs)
+          susfs: $SUSFS_REPO @ $SUSFS_SHA (gki-android15-6.6)
+          anykernel3: $AK3_REPO @ $AK3_SHA
+          clang: $CLANG_DIR
+          config: gki_defconfig + vendor/sun_perf.config + vendor/oplus/sun_perf.config + config/ksu-susfs.config
+          EOF
+          cd ak3-src
+          zip -r9 ../ktm-los-ksu-susfs-ak3.zip . -x "*.git*"
+          cd ..
+          sha256sum ktm-los-ksu-susfs-ak3.zip | tee ktm-los-ksu-susfs-ak3.zip.sha256
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ktm-ak3
+          path: |
+            ktm-los-ksu-susfs-ak3.zip
+            ktm-los-ksu-susfs-ak3.zip.sha256
+            abi-report.txt
+            kernel/out/.config
+          retention-days: 30

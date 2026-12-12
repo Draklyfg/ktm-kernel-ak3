@@ -1,49 +1,62 @@
 #!/usr/bin/env python3
-"""Compare Module.symvers CRCs against the in-tree GKI ABI list (.stg).
+"""Check that GKI ABI symbols still exist in the built kernel.
 
-Report-only: prints every symbol whose CRC differs or that is missing,
-so a human can attribute each difference before flashing. Vendor modules
-in vendor_dlkm were built against the stock kernel; a changed CRC on a
-symbol they use means the module will refuse to load.
+Usage: abi_check.py <Module.symvers> <abi-list-or-stg> [more lists...]
+
+The in-tree android/abi_gki_aarch64* files are symbol name lists (no
+CRCs); the .stg file is a type graph whose elf_symbol entries name the
+exported ABI. Neither carries stock CRCs, so this gate can only verify
+presence, not CRC equality. A missing symbol means vendor_dlkm modules
+using it will refuse to load. CRC equality additionally needs the stock
+kernel's Module.symvers, which we do not have; vermagic equality is
+enforced separately via CONFIG_LOCALVERSION.
 """
+import re
 import sys
 
-def load_stg(path):
-    crc = {}
-    for line in open(path, errors="replace"):
-        parts = line.split()
-        # .stg lines look like: 'symbol' = { crc = 0x..., type = ... }
-        if len(parts) >= 5 and parts[1] == "=" and parts[3] == "crc":
-            name = parts[0].strip("'")
-            crc[name] = parts[5].rstrip(",")
-    return crc
 
 def load_symvers(path):
-    crc = {}
+    syms = {}
     for line in open(path, errors="replace"):
         parts = line.split()
         if len(parts) >= 2:
-            crc[parts[1]] = parts[0]
-    return crc
+            syms[parts[1]] = parts[0]
+    return syms
+
+
+def load_list(path):
+    names = set()
+    text = open(path, errors="replace").read()
+    if path.endswith(".stg"):
+        names.update(re.findall(r'elf_symbol \{\s*\n\s*id: [^\n]+\n\s*name: "([^"]+)"', text))
+    else:
+        for line in text.splitlines():
+            line = line.strip()
+            if line and not line.startswith(("#", "[")):
+                names.add(line.split()[0])
+    return names
+
 
 def main():
-    stg = load_stg(sys.argv[1])
-    sym = load_symvers(sys.argv[2])
-    print(f"ABI list symbols: {len(stg)}, Module.symvers symbols: {len(sym)}")
-    diff = missing = 0
-    for name, want in sorted(stg.items()):
-        got = sym.get(name)
-        if got is None:
-            print(f"MISSING {name} (abi {want})")
-            missing += 1
-        elif int(got, 16) != int(want, 16):
-            print(f"CRC-DIFF {name} abi={want} built={got}")
-            diff += 1
-    print(f"Summary: {diff} CRC differences, {missing} missing symbols")
-    if diff == 0 and missing == 0:
-        print("ABI GATE: PASS")
-    else:
-        print("ABI GATE: REVIEW REQUIRED (see lines above)")
+    symvers = load_symvers(sys.argv[1])
+    print(f"Module.symvers symbols: {len(symvers)}")
+    if not symvers:
+        print("ABI GATE: FAIL (empty Module.symvers)")
+        return 1
+    total_missing = 0
+    for path in sys.argv[2:]:
+        names = load_list(path)
+        missing = sorted(n for n in names if n not in symvers)
+        print(f"{path}: {len(names)} ABI symbols, {len(missing)} missing")
+        for name in missing:
+            print(f"  MISSING {name}")
+        total_missing += len(missing)
+    if total_missing == 0:
+        print("ABI GATE: PASS (presence only; CRCs not compared)")
+        return 0
+    print(f"ABI GATE: REVIEW REQUIRED ({total_missing} missing symbols)")
+    return 0  # report-only; a human attributes each missing symbol
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

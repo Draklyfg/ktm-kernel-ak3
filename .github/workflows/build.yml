@@ -88,14 +88,17 @@ jobs:
 
       - name: Fetch clang toolchain (r510928, matches LOS build)
         run: |
-          git init clang-prebuilts
-          cd clang-prebuilts
-          git remote add origin https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
-          git fetch --depth 1 --filter=blob:none origin "$CLANG_PREBUILTS_SHA"
-          git sparse-checkout set "$CLANG_DIR"
-          git checkout FETCH_HEAD
-          test -x "$CLANG_DIR/bin/clang"
-          "$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin/clang" --version
+          # googlesource rejects fetch-by-SHA with blob filter (HTTP 400);
+          # use the +archive tarball of the pinned branch instead.
+          mkdir -p "clang-prebuilts/$CLANG_DIR"
+          curl -fL --retry 3 --retry-delay 5 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android15-release/$CLANG_DIR.tar.gz" \
+            -o /tmp/clang.tar.gz
+          tar -xzf /tmp/clang.tar.gz -C "clang-prebuilts/$CLANG_DIR"
+          rm -f /tmp/clang.tar.gz
+          test -x "clang-prebuilts/$CLANG_DIR/bin/clang"
+          "clang-prebuilts/$CLANG_DIR/bin/clang" --version | tee /tmp/clang-version.txt
+          grep -q "r510928" /tmp/clang-version.txt
 
       - name: Configure kernel
         run: |

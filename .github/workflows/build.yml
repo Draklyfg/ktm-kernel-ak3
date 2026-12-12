@@ -9,6 +9,13 @@ env:
   # Pinned sources. Bump deliberately, never float.
   KERNEL_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8750
   KERNEL_SHA: 01ee97578159bc9cb2a60f559d20510ce33add6a
+  # Kernel tree symlinks into sibling modules/devicetrees repos
+  # (e.g. drivers/base/kernelFwUpdate -> ../../../sm8750-modules/...);
+  # they must sit next to the kernel dir or kconfig fails.
+  MODULES_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8750-modules
+  MODULES_SHA: 95464088e045bdbe2c81d2f8e27dcfc8698a0df1
+  DT_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8750-devicetrees
+  DT_SHA: d77b6851f0db0d2dcf8cae500489316353ee51d6
   KSU_REPO: https://github.com/pershoot/KernelSU-Next
   KSU_SHA: 1751afeabd88ff811e0ab0f32e475e1dff342a82
   SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu
@@ -38,15 +45,20 @@ jobs:
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio lz4 zstd pahole dwarves zip
           pahole --version
 
-      - name: Fetch kernel source (pinned)
+      - name: Fetch kernel source + sibling modules/devicetrees (pinned)
         run: |
-          git init kernel
-          cd kernel
-          git remote add origin "$KERNEL_REPO"
-          git fetch --depth 1 origin "$KERNEL_SHA"
-          git checkout FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$KERNEL_SHA"
-          grep -m1 "CLANG_VERSION" build.config.constants || true
+          fetch_pinned() {
+            git init "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch --depth 1 origin "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch_pinned kernel "$KERNEL_REPO" "$KERNEL_SHA"
+          fetch_pinned sm8750-modules "$MODULES_REPO" "$MODULES_SHA"
+          fetch_pinned sm8750-devicetrees "$DT_REPO" "$DT_SHA"
+          test -f kernel/drivers/base/kernelFwUpdate/Kconfig
+          grep -m1 "CLANG_VERSION" kernel/build.config.constants || true
 
       - name: Fetch KernelSU-Next (pershoot dev-susfs, pinned, full history for version)
         run: |

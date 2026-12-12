@@ -16,6 +16,8 @@ env:
   AK3_REPO: https://github.com/osm0sis/AnyKernel3
   AK3_SHA: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   CLANG_DIR: clang-r510928
+  # clang-r510928 was removed from prebuilts main; it lives on android15-release.
+  CLANG_PREBUILTS_SHA: 64c3ac5d47af33074c31ebf82427f73f299876ad
 
 jobs:
   build:
@@ -86,10 +88,13 @@ jobs:
 
       - name: Fetch clang toolchain (r510928, matches LOS build)
         run: |
-          git clone --depth 1 --filter=blob:none --sparse \
-            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-prebuilts
+          git init clang-prebuilts
           cd clang-prebuilts
+          git remote add origin https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+          git fetch --depth 1 --filter=blob:none origin "$CLANG_PREBUILTS_SHA"
           git sparse-checkout set "$CLANG_DIR"
+          git checkout FETCH_HEAD
+          test -x "$CLANG_DIR/bin/clang"
           "$GITHUB_WORKSPACE/clang-prebuilts/$CLANG_DIR/bin/clang" --version
 
       - name: Configure kernel
